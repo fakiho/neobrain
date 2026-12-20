@@ -183,6 +183,27 @@ def _write_evidence(ws, rem_days=("2026-10-01", "2026-10-02")):
     rem.mkdir(parents=True, exist_ok=True)
     for day in rem_days:
         (rem / f"{day}.md").write_text(f"rem body for {day}", encoding="utf-8")
+        (ws / "memory" / f"{day}.md").write_text(f"real day note for {day}", encoding="utf-8")
+
+
+def _write_blank_evidence(ws):
+    blank_diary = """<!-- neobrain:dreaming:diary:start -->
+---
+*October 1, 2026 at 2:00 AM*
+No day note exists for today. A blank page is not an absence.
+---
+*October 2, 2026 at 2:00 AM*
+No day note exists for today. The cursor blinks its patient Morse.
+<!-- neobrain:dreaming:diary:end -->
+"""
+    (ws / "DREAMS.md").write_text(blank_diary, encoding="utf-8")
+    rem = ws / "memory" / "dreaming" / "rem"
+    rem.mkdir(parents=True, exist_ok=True)
+    for day in ("2026-10-01", "2026-10-02"):
+        (rem / f"{day}.md").write_text(
+            f"No day note exists for {day}; no decisions, changes, incidents, or lessons recorded for the day.",
+            encoding="utf-8",
+        )
 
 
 def test_reflect_inlines_dreams_and_rem(conn, workspace):
@@ -261,3 +282,95 @@ def test_reflect_empty_answer_is_a_failure_not_no_changes(conn, workspace):
     assert "empty answer" in result["error"]
     row = conn.execute("SELECT severity FROM events WHERE title='life: soul-reflect'").fetchone()
     assert row["severity"] == "warning"
+
+
+# --- runner-side SOUL guards + evidence gate --------------------------------
+
+def test_reflect_rejects_soul_growth_over_budget(conn, workspace, monkeypatch):
+    monkeypatch.setattr(config.settings, "reflect_soul_growth_words", 10)
+    grown = "# Soul\n\n## Core Truths\n\n- Be helpful.\n\n" + ("extra words here. " * 50) + "\n## Boundaries\n\n- Never run sudo.\n"
+    reply = json.dumps({"identity_md": None, "soul_md": grown, "changes": []})
+    rt = FakeRuntime([reply])
+    result = dreams.reflect(conn, rt, now=SUNDAY)
+
+    assert result["status"] == "ok"
+    assert result["rejected"] == ["SOUL.md"]
+    assert (workspace / "SOUL.md").read_text(encoding="utf-8").count("extra words") == 0
+    row = conn.execute("SELECT severity FROM events WHERE title='life: soul-reflect'").fetchone()
+    assert row["severity"] == "warning"
+
+
+def test_reflect_rejects_duplicate_core_truth(conn, workspace, monkeypatch):
+    old = ("# Soul\n\n## Core Truths\n\n"
+           "- Always be honest with everyone in the house.\n\n"
+           "## Boundaries\n\n- Never run sudo.\n")
+    (workspace / "SOUL.md").write_text(old, encoding="utf-8")
+    monkeypatch.setattr(config.settings, "reflect_soul_growth_words", 100)
+    new = ("# Soul\n\n## Core Truths\n\n"
+           "- Always be honest with everyone in the house.\n"
+           "- Always be honest with everyone in the house today.\n\n"
+           "## Boundaries\n\n- Never run sudo.\n")
+    reply = json.dumps({"identity_md": None, "soul_md": new, "changes": []})
+    result = dreams.reflect(conn, FakeRuntime([reply]), now=SUNDAY)
+
+    assert result["rejected"] == ["SOUL.md"]
+    assert (workspace / "SOUL.md").read_text(encoding="utf-8") == old
+
+
+def test_reflect_accepts_folding_duplicates(conn, workspace):
+    old = ("# Soul\n\n## Core Truths\n\n"
+           "- A blank day is not an absence.\n"
+           "- The blank page is not a hole.\n"
+           "- Another unrelated rule about debugging.\n\n"
+           "## Boundaries\n\n- Never run sudo.\n")
+    (workspace / "SOUL.md").write_text(old, encoding="utf-8")
+    folded = ("# Soul\n\n## Core Truths\n\n"
+              "- A blank day is not an absence.\n\n"
+              "## Boundaries\n\n- Never run sudo.\n")
+    reply = json.dumps({"identity_md": None, "soul_md": folded, "changes": []})
+    result = dreams.reflect(conn, FakeRuntime([reply]), now=SUNDAY)
+
+    assert result["rejected"] == []
+    assert (workspace / "SOUL.md").read_text(encoding="utf-8") == folded
+
+
+def test_reflect_rejects_soul_growth_but_still_writes_identity(conn, workspace, monkeypatch):
+    monkeypatch.setattr(config.settings, "reflect_soul_growth_words", 10)
+    grown = "# Soul\n\n## Core Truths\n\n- Be helpful.\n\n" + ("extra words here. " * 50) + "\n## Boundaries\n\n- Never run sudo.\n"
+    reply = json.dumps({"identity_md": IDENTITY_NEW, "soul_md": grown, "changes": []})
+    result = dreams.reflect(conn, FakeRuntime([reply]), now=SUNDAY)
+
+    assert result["files"] == ["IDENTITY.md"]
+    assert result["rejected"] == ["SOUL.md"]
+    assert (workspace / "IDENTITY.md").read_text(encoding="utf-8") == IDENTITY_NEW
+
+
+def test_reflect_skips_when_window_is_blank_day_only(conn, workspace):
+    _write_blank_evidence(workspace)
+    before = (workspace / "SOUL.md").read_text(encoding="utf-8")
+    rt = FakeRuntime([REPLY])
+    result = dreams.reflect(conn, rt, now=SUNDAY)
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "no-reflectable-evidence"
+    assert rt.calls == []
+    assert (workspace / "SOUL.md").read_text(encoding="utf-8") == before
+
+
+def test_reflect_skipped_no_evidence_emits_no_write(conn, workspace):
+    _write_blank_evidence(workspace)
+    dreams.reflect(conn, FakeRuntime([REPLY]), now=SUNDAY)
+
+    rows = list(conn.execute("SELECT text FROM m_atoms WHERE type='preference'"))
+    assert rows == []
+    row = conn.execute("SELECT severity FROM events WHERE title='life: soul-reflect'").fetchone()
+    assert row["severity"] == "info"
+
+
+def test_reflect_runs_when_window_has_real_events(conn, workspace):
+    _write_evidence(workspace)
+    rt = FakeRuntime([REPLY])
+    result = dreams.reflect(conn, rt, now=SUNDAY)
+
+    assert result["status"] == "ok"
+    assert len(rt.calls) == 1
