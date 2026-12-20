@@ -939,6 +939,108 @@ def _preserves_sections(old: str, new: str) -> bool:
     return sections(old).issubset(sections(new))
 
 
+def _word_count(text: str) -> int:
+    return len(re.findall(r"\S+", text))
+
+
+def _core_truths(text: str) -> list[str]:
+    """Core Truths items of a SOUL.md (list items, else paragraphs)."""
+    for heading, body in mind.sections(text):
+        if heading == "Core Truths":
+            items = [ln.strip()[2:].strip() for ln in body.splitlines()
+                     if ln.strip().startswith(("- ", "* "))]
+            if items:
+                return [i for i in items if i]
+            return [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+    return []
+
+
+def _truth_tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", re.sub(r"[*`_#]", " ", text.lower())))
+
+
+def _grows_with_duplicate(old: str, new: str) -> bool:
+    """True when the new file adds a Core Truth that near-duplicates a kept one."""
+    old_items, new_items = _core_truths(old), _core_truths(new)
+    if len(new_items) <= len(old_items):
+        return False  # rewrites/folds that shrink the list are welcome
+    old_set = set(old_items)
+    old_tokens = [_truth_tokens(i) for i in old_items]
+    for item in new_items:
+        if item in old_set:
+            continue
+        toks = _truth_tokens(item)
+        if not toks:
+            continue
+        for prior in old_tokens:
+            inter = len(toks & prior)
+            if inter and inter / len(toks | prior) >= 0.6:
+                return True
+    return False
+
+
+def _soul_edit_ok(old: str, new: str) -> tuple[bool, str]:
+    """The runner-side enforcement of the reflect prompt's SOUL rules."""
+    if not _preserves_sections(old, new):
+        return False, "drops a section"
+    limit = int(getattr(config.settings, "reflect_soul_growth_words", 100))
+    growth = _word_count(new) - _word_count(old)
+    if limit >= 0 and growth > limit:
+        return False, f"grows {growth} words (limit {limit})"
+    if _grows_with_duplicate(old, new):
+        return False, "adds a near-duplicate Core Truth"
+    return True, ""
+
+
+# Blank-day entries carry no day-note content: the reflect pass must not mint
+# doctrine out of weeks where nothing happened.
+_BLANK_DAY_RE = re.compile(
+    r"no day note exists|no day note for|no note for today|"
+    r"no decisions, changes, incidents|no other source material",
+    re.I,
+)
+_REM_DATE_RE = re.compile(r"^### rem (\d{4}-\d{2}-\d{2})$")
+_DIARY_DATE_RE = re.compile(r"\*([A-Z][a-z]+ \d{1,2}, \d{4}) at ")
+
+
+def _entry_date(id_line: str) -> str | None:
+    m = _REM_DATE_RE.match(id_line.strip())
+    if m:
+        return m.group(1)
+    m = _DIARY_DATE_RE.search(id_line)
+    if m:
+        try:
+            return datetime.strptime(m.group(1), "%B %d, %Y").date().isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def _entry_is_blank(id_line: str, body: str) -> bool:
+    if _BLANK_DAY_RE.search(body):
+        return True
+    date = _entry_date(id_line)
+    if date:
+        try:
+            note = _day_note_path(date).read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            note = ""
+        return len(note) < 20
+    return not body.strip()
+
+
+def _reflectable_evidence() -> bool:
+    """True when the reflect window holds at least one real (non-blank) day.
+
+    No evidence at all stays allowed (the model can answer null); a window of
+    only blank-day dreams is skipped so it cannot promote empty-day poetry.
+    """
+    entries = _diary_entries(dreams_path()) + _rem_entries(_dream_root())
+    if not entries:
+        return True
+    return any(not _entry_is_blank(i, b) for i, b in entries)
+
+
 def reflect(conn: sqlite3.Connection, runtime: Any, *, now: Optional[datetime] = None) -> dict:
     """Scheduled self-reflection: update IDENTITY.md / SOUL.md, record preferences.
 
@@ -966,6 +1068,14 @@ def _reflect(conn: sqlite3.Connection, runtime: Any, *, now: Optional[datetime] 
         return {"status": "skipped", "reason": "not-reflect-weekday", "date": date}
     if _marker_today(conn, "life: soul-reflect", now):
         return {"status": "skipped", "reason": "already-ran-today", "date": date}
+
+    if not _reflectable_evidence():
+        _emit(conn, "life: soul-reflect", when,
+              summary="soul reflection skipped: no reflectable evidence (blank-day window)",
+              severity="info",
+              extra={"date": date, "files": [], "rejected": [], "changes": 0,
+                     "stored": [], "model": None})
+        return {"status": "skipped", "reason": "no-reflectable-evidence", "date": date}
 
     persona = _persona_dir()
     identity = persona / "IDENTITY.md"
@@ -1007,7 +1117,8 @@ def _reflect(conn: sqlite3.Connection, runtime: Any, *, now: Optional[datetime] 
                         current = path.read_text(encoding="utf-8", errors="replace")
                     except OSError:
                         current = ""
-                    if not _preserves_sections(current, content):
+                    ok, _why = _soul_edit_ok(current, content)
+                    if not ok:
                         rejected.append(name)
                         continue
                 path.write_text(content, encoding="utf-8")

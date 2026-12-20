@@ -148,6 +148,9 @@ REGISTRY: tuple[Setting, ...] = (
     Setting("reflect_context_chars", "Reflect context budget", "int", "memory",
             "Char budget for evidence inlined into the reflection prompt.",
             minimum=1000, maximum=200000),
+    Setting("reflect_soul_growth_words", "SOUL growth limit", "int", "memory",
+            "Max net word growth a reflected SOUL.md edit may add (guard "
+            "against Core Truth pile-up).", minimum=0, maximum=2000),
     Setting("dreams_file", "Dreams file", "str", "memory",
             "Where DREAMS.md lives. Empty = WORKSPACE/DREAMS.md."),
     # --- embeddings -------------------------------------------------------

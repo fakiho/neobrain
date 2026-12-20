@@ -132,6 +132,10 @@ class Settings(BaseSettings):
     # keep their id line and have only their body compacted, so the prompt
     # cannot blow the context window without dropping a referenceable id.
     reflect_context_chars: int = 12000
+    # Enforcement for the prompt's "keep SOUL.md about the same length" rule:
+    # a reflected SOUL.md edit may grow by at most this many words. Bigger
+    # piles (or near-duplicate Core Truths) are rejected by the runner.
+    reflect_soul_growth_words: int = 100
 
     # --- rating watch (bounded observation of memory-rating volume) ---
     # Rides the existing in-process life loop — no OS timer. Once a day at
