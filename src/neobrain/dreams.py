@@ -226,9 +226,10 @@ Then:
    the routing rules, or any section you are not changing; do not invent a persona the
    evidence does not support. Return the complete new file as `soul_md`, or null only
    if the recent dreams genuinely hold no durable insight (then say why in your reply).
-2. IDENTITY — a stable anchor. Fill it in only if it is still a placeholder, or
-   refresh a field that no longer fits (Name, Creature, Vibe, Emoji, Avatar);
-   otherwise return null for it.
+2. IDENTITY — a stable anchor owned by the owner. Fill it in only if it is
+   still a placeholder; never rewrite a filled identity (Name, Creature, Vibe,
+   Emoji, Avatar) on your own — the owner edits it from the UI. Otherwise
+   return null for it.
 3. RECORD every change in the "changes" list of the JSON below — one entry per
    changed file (0-2 total; if nothing changed, return null for both files).
 
@@ -926,6 +927,16 @@ def _run(conn: sqlite3.Connection, runtime: Any, *, now: Optional[datetime] = No
 # --- the soul reflection -----------------------------------------------------
 
 
+_IDENTITY_PLACEHOLDER_RE = re.compile(r"\(pick something|\(your name|<[^>]+>")
+
+
+def _identity_is_placeholder(text: str) -> bool:
+    """True when IDENTITY.md is still unfilled or seeded as a placeholder."""
+    if not text.strip():
+        return True
+    return bool(_IDENTITY_PLACEHOLDER_RE.search(text))
+
+
 def _preserves_sections(old: str, new: str) -> bool:
     """True when every ``##`` section of the old file survives in the new one.
 
@@ -1119,6 +1130,15 @@ def _reflect(conn: sqlite3.Connection, runtime: Any, *, now: Optional[datetime] 
                         current = ""
                     ok, _why = _soul_edit_ok(current, content)
                     if not ok:
+                        rejected.append(name)
+                        continue
+                elif name == "IDENTITY.md":
+                    try:
+                        current = path.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        current = ""
+                    # Stable anchor: only a placeholder identity may be filled.
+                    if not _identity_is_placeholder(current):
                         rejected.append(name)
                         continue
                 path.write_text(content, encoding="utf-8")

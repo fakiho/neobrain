@@ -374,3 +374,17 @@ def test_reflect_runs_when_window_has_real_events(conn, workspace):
 
     assert result["status"] == "ok"
     assert len(rt.calls) == 1
+
+
+def test_reflect_rejects_identity_rewrite_when_filled(conn, workspace):
+    filled = "# Identity\n\n- Name: Dale\n- Creature: familiar\n"
+    (workspace / "IDENTITY.md").write_text(filled, encoding="utf-8")
+    reply = json.dumps(
+        {"identity_md": IDENTITY_NEW, "soul_md": None,
+         "changes": [{"file": "IDENTITY.md", "summary": "Renamed to TestBot."}]}
+    )
+    result = dreams.reflect(conn, FakeRuntime([reply]), now=SUNDAY)
+
+    assert result["rejected"] == ["IDENTITY.md"]
+    assert result["files"] == []
+    assert (workspace / "IDENTITY.md").read_text(encoding="utf-8") == filled
