@@ -18,7 +18,7 @@ import pytest
 from neobrain import config, dreams, runtime
 
 REPO = Path(__file__).resolve().parents[1]
-WORKSPACE = Path("/home/sparo")
+WORKSPACE = Path(os.environ.get("NEOBRAIN_E2E_WORKSPACE") or Path.home())
 SUNDAY = datetime(2026, 12, 20, 4, 0)  # reflect weekday, fresh marker date
 
 pytestmark = pytest.mark.skipif(
@@ -50,7 +50,7 @@ def _load_real_llm_settings(monkeypatch):
     # The daemon applies UI/DB settings over .env — mirror that so the test
     # hits the same models the live reflect pass would use.
     import sqlite3
-    db_path = Path("/home/sparo/neobrain/data/neobrain.db")
+    db_path = REPO / "data" / "neobrain.db"
     if db_path.exists():
         try:
             c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
